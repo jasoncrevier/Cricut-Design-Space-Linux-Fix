@@ -5,6 +5,7 @@ Cricut Design Space 10.7 runs under Wine on Linux and cuts over USB. Sign-in, de
 > **Made by AI.** The investigation, every script, the Wine patch and this README were done by an AI assistant, Claude (Anthropic), working on my PC. I set the goal, ran the tests with my own machine, reported what I saw, and checked that it cuts. Read the scripts before running them, and treat the patch as untested beyond the setup below.
 
 **Changes**
+- **2026-12-06:** One-command setup (`scripts/install.sh`), a DLL build script that works on NixOS too (`scripts/build-dlls.sh`), and a fix for PCs with built-in serial ports: Wine moved COM3 to `/dev/ttyS2` on every start, so connecting failed with I/O errors. Run `./scripts/cricut-registry.sh` again with the cutter connected. Tested on a Cricut Maker (`20d3:0015`) on NixOS with Wine 11.0 and Design Space 10.14.110: installs, signs in, connects and cuts.
 - **2026-12-02:** Safer launcher and installer: a prefix path with quotes or `$` can't run anything, the log is private to you and starts a new file at 5 MB, and the menu entry copes with spaces in your home path. Pull the repo and run `./scripts/install-launcher.sh` again.
 - **2026-11-27:** `install-patched-dlls.sh` now closes Design Space itself and checks every DLL before changing anything. Re-running the download skips a file that's already there.
 - **2026-11-02:** Fix for Wine 11.21, where the cutter stopped connecting ("Exit Code 5" in the log). Pull the repo, then run `./scripts/install-patched-dlls.sh` (it closes Design Space itself).
@@ -22,6 +23,19 @@ Out of the box it fails in several places. These are the fixes, in the order you
 Bluetooth was not tested and probably doesn't work: Wine's Bluetooth support for apps is mostly stubs.
 
 ## Quick start
+
+### One command
+
+With Wine installed ([Before you start](#before-you-start-install-wine)), your user in `dialout`, and the cutter plugged in and switched on:
+
+```bash
+./scripts/install.sh            # builds the patched DLLs for your Wine
+./scripts/install.sh ~/Downloads/cricut-wine-11.20-patched-dlls   # or use a prebuilt set
+```
+
+It runs Steps 1 to 6 below, asks for sudo only to install the udev rule (on NixOS it prints the config to add instead, see [NixOS](#nixos)), and skips Step 3 if no cutter is connected. Building the DLLs needs `gcc make flex bison patch` (NixOS: nothing extra) and downloads about 400 MB. Running it again is safe.
+
+### By hand
 
 The short version for Wine 11.17 or 11.20. Steps 1–6 below explain each command; if something goes wrong, see [Troubleshooting](#troubleshooting).
 
@@ -77,7 +91,9 @@ The rest of this README is the detailed version.
 | Browser for login | Firefox (Flatpak) |
 | Printer | Epson ET-4760 and a CUPS PDF printer |
 
-Other Cricut machines should work the same way if they show up as a USB serial port (`/dev/ttyACM*`). There are two versions of the patch: one for Wine development releases (made on 11.17, also tested on 11.20) and one for 11.0 (the current stable release). The 11.0 one builds but hasn't been run with Design Space yet.
+Also tested 2026-12-06 on NixOS (unstable, KDE Plasma 6 Wayland, AMD GPU) with nixpkgs' `wineWow64Packages.stable` (Wine 11.0), Design Space 10.14.110 and an original **Cricut Maker** (USB `20d3:0015`): installs, signs in, connects over USB and cuts, with DLLs built from `patches/wine-11.0-cricut.patch`. That PC has built-in serial ports, which is how the COM3 problem in [Step 3](#step-3-make-design-space-see-the-cutter) turned up. The window froze on maximize until Design Space ran with `--disable-gpu` (see [Troubleshooting](#troubleshooting)). Print Then Cut untested there.
+
+Other Cricut machines should work the same way if they show up as a USB serial port (`/dev/ttyACM*`). There are two versions of the patch: one for Wine development releases (made on 11.17, also tested on 11.20) and one for 11.0 (the current stable release). The 11.0 one was run with Design Space 10.14.110 on NixOS and cuts.
 
 ### Other machines
 
@@ -122,6 +138,9 @@ Blocking updates doesn't help: see [Updates: let them happen](#updates-let-them-
 
 | File | What it does |
 | --- | --- |
+| `scripts/install.sh` | Runs Steps 1 to 6 in one go |
+| `scripts/build-dlls.sh` | Builds the patched DLLs for the Wine you have, including on NixOS (Step 4) |
+| `nixos/cricut.nix` | NixOS module with the udev rule (Step 5) |
 | `scripts/download-installer.sh` | Downloads and verifies the current Design Space installer (Step 1) |
 | `scripts/cricut-design-space` | Launcher (Step 2) |
 | `scripts/install-launcher.sh` | Installs the launcher, menu entry and `cricut://` handler; removes Wine's shortcuts (Step 2) |
@@ -234,7 +253,9 @@ With the machine **on and plugged in** (the script reads its serial number from 
 ./scripts/cricut-registry.sh
 ```
 
-It finds the cutter's port (udev's `/dev/serial/by-id/usb-…Cricut…` link, falling back to `/dev/ttyACM0`; pass a path as an argument to override), maps COM3 to it and adds the registry entries Windows would create: the device under `Enum\USB\VID_20D3&PID_…\<serial>` with `PortName=COM3`, plus the USB-device and COM-port interfaces marked as present. Restart Design Space afterwards, since it searches for USB devices only at startup. Without Step 4, connecting then fails with "USB Connection Failed".
+It finds the cutter's port (udev's `/dev/serial/by-id/usb-…Cricut…` link, falling back to `/dev/ttyACM0`; pass a path as an argument to override), maps COM3 to it and adds the registry entries Windows would create: the device under `Enum\USB\VID_20D3&PID_…\<serial>` with `PortName=COM3`, plus the USB-device and COM-port interfaces marked as present. Restart Design Space afterwards, since it searches for USB devices only at startup.
+
+COM3 is pinned in Wine's own port settings (`HKLM\Software\Wine\Ports`, value `COM3` = the by-id link), not just as a `dosdevices/com3` symlink. Wine rebuilds those symlinks every time the prefix starts and hands out COM1, COM2, ... to `/dev/ttyS*` first. On a PC with built-in serial ports that puts COM3 on `/dev/ttyS2` and the cutter on COM5 or later. Design Space still opens COM3, finds nothing there, and every write fails (`errno = 5` in a `+file` log). Pinning it also means a replug that brings the port back as `ttyACM1` still works. Without Step 4, connecting then fails with "USB Connection Failed".
 
 ## Step 4: Patch three Wine DLLs
 
@@ -291,6 +312,14 @@ mkdir build && cd build
 make -j"$(nproc)" dlls/propsys/all dlls/windows.devices.enumeration/all dlls/gdiplus/all
 ```
 
+### Or let the script do it
+
+`scripts/build-dlls.sh` does all of the above for whatever `wine --version` reports: it downloads that version's source, picks the matching patch, builds the three DLLs and prints the build folder. On NixOS it uses the build environment of nixpkgs' Wine (`nix develop nixpkgs#wineWow64Packages.stable`) instead of llvm-mingw, whose prebuilt binaries don't run there.
+
+```bash
+./scripts/install-patched-dlls.sh "$(./scripts/build-dlls.sh)"
+```
+
 ### Install
 
 The script closes Design Space and stops the prefix's Wine first: DLLs it has loaded stay in use until then.
@@ -315,9 +344,9 @@ sudo cp udev/99-cricut-raw.rules /etc/udev/rules.d/
 sudo udevadm control --reload
 ```
 
-Then switch the machine off and on. To check it, `stty -F /dev/ttyACM0 -a` should show `-icanon -icrnl -ixon`. To fix it for one session without the rule: `stty -F /dev/ttyACM0 raw -echo -echoe -echok -echoctl -echoke -hupcl`.
+Then switch the machine off and on. On NixOS there's no `/etc/udev/rules.d` or `/usr/bin/stty`; import `nixos/cricut.nix` instead (see [NixOS](#nixos)). To check it, `stty -F /dev/ttyACM0 -a` should show `-icanon -icrnl -ixon`. To fix it for one session without the rule: `stty -F /dev/ttyACM0 raw -echo -echoe -echok -echoctl -echoke -hupcl`.
 
-The launcher also sets raw mode each time it starts, and re-points COM3 if the port came back under another name. That covers a missing rule at startup, but not a power cycle while Design Space is open, so install the rule anyway.
+The launcher also sets raw mode each time it starts. That covers a missing rule at startup, but not a power cycle while Design Space is open, so install the rule anyway.
 
 ## Step 6: Hide the Linux title bar
 
@@ -328,6 +357,17 @@ WINEPREFIX="$HOME/Games/cricut" wine reg add 'HKCU\Software\Wine\X11 Driver' /v 
 ```
 
 It applies the next time Design Space starts. Move the window with the app's own title bar, or with your desktop's shortcuts (Alt+drag on KDE).
+
+## NixOS
+
+Tested on NixOS unstable with nixpkgs' Wine 11.0 (`wineWow64Packages.stable`). Everything runs in a normal Wine prefix in your home folder; only the udev rule and the `dialout` group are system config:
+
+```nix
+imports = [ ./cricut.nix ];                       # copied from nixos/cricut.nix
+users.users.<you>.extraGroups = [ "dialout" ];
+```
+
+Then `./scripts/install.sh`. It builds the DLLs inside `nix develop nixpkgs#wineWow64Packages.stable`, so no compiler needs to be installed. After a nixpkgs update moves Wine to a new version, run `./scripts/install-patched-dlls.sh "$(./scripts/build-dlls.sh)"` again.
 
 ## Updates: let them happen
 
@@ -362,7 +402,9 @@ Plain shapes in a solid color still work in those projects, which makes it look 
 | Stuck on "Connecting", and the machine then ignores everything until it's switched off and on | Seen twice in a day on a Maker 3 (Design Space 10.11.128). A log of the serial traffic showed the machine never answering one command that Design Space sends on every connect: `3d 00 24 24 24 00`, where `24 24 24` is `$$$`, the command-mode escape of the machine's Bluetooth module. Why it sometimes goes unanswered is unknown, and so is whether it happens on Windows | Switch the machine off and on, then connect again |
 | After that, the machine doesn't show up on USB at all; `dmesg` shows `device descriptor read/64, error -110` | The USB hub port got stuck after the hang (the machine itself was fine) | Move the cable to another USB port |
 | "Longer mat required" with a Smart Material loaded without a mat | Material Load Type on the Prepare screen is still "On Mat" (a Design Space setting, not Wine) | Set it to "Without Mat" |
-| App's top toolbar is hidden | Linux title bar on top of the app's own | Step 6 |
+| App's top toolbar is hidden, or clicks land a little below where you point | Linux title bar on top of the app's own | Step 6 |
+| Window freezes when maximized or resized | GPU rendering under Wine (seen on KDE Plasma Wayland, AMD) | `touch ~/Games/cricut/disable-gpu`, restart Design Space; the launcher then adds `--disable-gpu` |
+| "USB Connection Failed" with the patched DLLs installed, and a `+file` log shows `COM3` opening but `errno = 5` on every write | Wine gave COM3 to a built-in serial port (`ls -l ~/Games/cricut/dosdevices/com3` shows `/dev/ttyS2`) | Run `scripts/cricut-registry.sh` again (it pins COM3 in Wine's Ports key), then `wineserver -k` and restart |
 | "The Print Then Cut operation is not supported in this project" on an image | The project's type doesn't allow printing (a Design Space setting, not Wine) | Start from **Blank Canvas**; see [Print Then Cut](#print-then-cut-start-from-blank-canvas) |
 | Print Then Cut page prints black around the design, no registration marks | Wine's `gdiplus` (Step 4) | Rebuild with the current patch, run `scripts/install-patched-dlls.sh <build folder>`, restart Design Space |
 
@@ -382,7 +424,7 @@ None of this is in Wine yet. The patch fills gaps in Wine rather than adding Cri
 Open questions:
 
 - Bluetooth connection is untested. Wine's `BluetoothAdapter.GetRadioAsync` is still a stub.
-- Tested on the Explore Air 2, and by a user on the Maker 3. Reports from other machines (Maker, Joy, Explore 3) are welcome.
+- Tested on the Explore Air 2 and the original Maker, and by a user on the Maker 3. Reports from other machines (Joy, Explore 3) are welcome.
 
 ## License
 

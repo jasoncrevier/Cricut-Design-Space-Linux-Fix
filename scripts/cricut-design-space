@@ -1,20 +1,23 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 visner
 #
 # Start Cricut Design Space under Wine. Optional argument: the cricut:// login
 # callback URL that the browser hands back after sign-in.
 export WINEPREFIX="${WINEPREFIX:-$HOME/Games/cricut}" WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d"
-# The cutter's port must be in raw mode (README Step 5) and COM3 must point at it (Step 3). Do both
-# again here: it covers a missing udev rule and a port that came back under another name
-# (ttyACM1 after a replug). Does nothing if the machine isn't plugged in.
+# The cutter's port must be in raw mode (README Step 5). Set it again here: it covers a missing
+# udev rule. Does nothing if the machine isn't plugged in. COM3 follows the port on its own: Step 3
+# pins it to the /dev/serial/by-id link in Wine's Ports key, and Wine rebuilds dosdevices/com3
+# from that on every start, so relinking the symlink here would be undone anyway.
 for p in /dev/serial/by-id/usb-*Cricut*-if00; do
     [ -e "$p" ] || continue
-    tty="$(readlink -f "$p")"
-    stty -F "$tty" raw -echo -echoe -echok -echoctl -echoke -hupcl 2>/dev/null
-    [ -L "$WINEPREFIX/dosdevices/com3" ] && ln -sfn "$tty" "$WINEPREFIX/dosdevices/com3"
+    stty -F "$(readlink -f "$p")" raw -echo -echoe -echok -echoctl -echoke -hupcl 2>/dev/null
     break
 done
+# Some setups (seen on KDE Plasma Wayland with an AMD GPU) freeze the window when it's maximized or
+# resized. Software rendering avoids that: create the file "disable-gpu" in the prefix to turn it on.
+ARGS=()
+[ -e "$WINEPREFIX/disable-gpu" ] && ARGS+=(--disable-gpu)
 # The log can hold sign-in codes: keep it private, and start a new one when it gets big
 LOG="$WINEPREFIX/cricut-design-space.log"
 if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG")" -gt 5242880 ]; then mv -f "$LOG" "$LOG.old"; fi
@@ -26,4 +29,4 @@ if ! cd "$WINEPREFIX/drive_c/users/${USER:-$(id -un)}/AppData/Local/Programs/Cri
     exit 1
 fi
 # Electron's main process crashes (EBADF) if stdio isn't a real file under Wine
-exec wine "Cricut Design Space.exe" "$@" </dev/null >>"$LOG" 2>&1
+exec wine "Cricut Design Space.exe" "${ARGS[@]}" "$@" </dev/null >>"$LOG" 2>&1

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 visner
 #
@@ -8,10 +8,10 @@ export WINEPREFIX="${WINEPREFIX:-$HOME/Games/cricut}" WINEDEBUG=-all
 # The cutter is usually /dev/ttyACM0, but another ACM device (a modem, an Arduino) can take that
 # name first. udev's by-id link names the Cricut itself (the vendor reads "Cricut Inc" on a Maker 3,
 # "Provo Craft & Novelty Inc" on an Explore Air 2, so match on the model name); an argument overrides both.
-TTY="${1:-}"
+TTY="${1:-}" BYID=
 if [ -z "$TTY" ]; then
     for p in /dev/serial/by-id/usb-*Cricut*-if00; do
-        [ -e "$p" ] && TTY="$(readlink -f "$p")" && break
+        [ -e "$p" ] && BYID="$p" && TTY="$(readlink -f "$p")" && break
     done
 fi
 TTY="${TTY:-/dev/ttyACM0}"
@@ -26,7 +26,13 @@ VID=${ID_VENDOR_ID^^} PID=${ID_MODEL_ID^^} REV=${ID_REVISION} SER=$ID_SERIAL_SHO
 INST="USB\\VID_${VID}&PID_${PID}\\${SER}"
 ENUM="HKLM\\System\\CurrentControlSet\\Enum\\$INST"
 
-ln -sfn "$TTY" "$WINEPREFIX/dosdevices/com3"
+# Wine's mountmgr rebuilds dosdevices/com* every time the prefix starts: it hands COM1, COM2, ...
+# to /dev/ttyS* first, so on a PC with built-in serial ports COM3 ends up on /dev/ttyS2 and the
+# cutter lands on COM5 or later. Design Space then opens COM3 and every write fails (EIO). Pin COM3
+# in Wine's Ports key instead, which mountmgr honours. The by-id link survives a replug that
+# brings the port back as ttyACM1. The symlink below only covers the time until Wine restarts.
+wine reg add 'HKLM\Software\Wine\Ports' /v COM3 /d "${BYID:-$TTY}" /f
+ln -sfn "${BYID:-$TTY}" "$WINEPREFIX/dosdevices/com3"
 
 wine reg add "$ENUM" /v DeviceDesc   /d "USB Serial Device" /f
 wine reg add "$ENUM" /v FriendlyName /d "USB Serial Device (COM3)" /f
@@ -47,4 +53,5 @@ for G in "{A5DCBF10-6530-11D2-901F-00C04FB951ED}" "{86E0D1E0-8089-11D0-9CE4-0800
     wine reg add "$KEY\\#" /v SymbolicLink /d "\\\\?\\USB#VID_${VID}&PID_${PID}#${SER}#$G" /f
     wine reg add "$KEY\\#\\Control" /v Linked /t REG_DWORD /d 1 /f
 done
-echo "Registered $INST as COM3 ($TTY)"
+echo "Registered $INST as COM3 (${BYID:-$TTY})"
+echo "Restart Design Space (or run: wineserver -k) so Wine picks up the COM3 mapping."
